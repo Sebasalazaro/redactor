@@ -189,21 +189,72 @@ fn build(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     } else {
         "dashboard.html"
     };
-    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()));
+    let (wanted, min) = if review {
+        ((880.0, 600.0), (560.0, 360.0))
+    } else {
+        ((1120.0, 760.0), (860.0, 560.0))
+    };
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+        .inner_size(wanted.0, wanted.1)
+        .min_inner_size(min.0, min.1);
     let builder = if review {
         builder
             .title("redactor · Review")
-            .inner_size(880.0, 600.0)
-            .min_inner_size(560.0, 360.0)
             .always_on_top(true)
             .skip_taskbar(true)
     } else {
-        builder
-            .title("redactor")
-            .inner_size(1120.0, 760.0)
-            .min_inner_size(860.0, 560.0)
+        builder.title("redactor")
     };
-    builder.center().visible(false).build()
+    let window = builder.center().visible(false).build()?;
+    fit_to_screen(app, &window, wanted, min);
+    Ok(window)
+}
+
+/// Sizes a new window to the usable area of the screen the pointer is on
+/// (the taskbar left out) and centers it there. With display scaling, the
+/// dashboard's 760 points can be taller than that area, which hid its bottom
+/// behind the taskbar.
+fn fit_to_screen(app: &AppHandle, window: &WebviewWindow, wanted: (f64, f64), min: (f64, f64)) {
+    let monitor = app
+        .cursor_position()
+        .ok()
+        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let available = (
+        f64::from(area.size.width) / scale,
+        f64::from(area.size.height) / scale - TITLE_BAR,
+    );
+    let (size, min) = fitted_size(available, wanted, min);
+    let _ = window.set_min_size(Some(tauri::LogicalSize::new(min.0, min.1)));
+    let _ = window.set_size(tauri::LogicalSize::new(size.0, size.1));
+    let Ok(outer) = window.outer_size() else {
+        return;
+    };
+    let x =
+        area.position.x + (i64::from(area.size.width) - i64::from(outer.width)).max(0) as i32 / 2;
+    let y =
+        area.position.y + (i64::from(area.size.height) - i64::from(outer.height)).max(0) as i32 / 2;
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+/// Room the title bar and borders take, in points.
+const TITLE_BAR: f64 = 40.0;
+
+/// The window's size and minimum size inside `available` points: the wanted
+/// size when it fits with some margin, otherwise 90% of the width and 88% of
+/// the height, never below the minimum unless the screen itself is smaller.
+fn fitted_size(
+    available: (f64, f64),
+    wanted: (f64, f64),
+    min: (f64, f64),
+) -> ((f64, f64), (f64, f64)) {
+    let width = wanted.0.min(available.0 * 0.9);
+    let height = wanted.1.min(available.1 * 0.88);
+    let min = (min.0.min(available.0), min.1.min(available.1));
+    ((width.max(min.0).floor(), height.max(min.1).floor()), min)
 }
 
 /// Replaces the registered shortcut. The old one is kept if the new one is
@@ -281,6 +332,25 @@ pub fn pretty_hotkey(hotkey: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_fit_the_usable_screen() {
+        let dashboard = ((1120.0, 760.0), (860.0, 560.0));
+        // 1920x1200 at 150%: 1280x800 points, minus the taskbar and title bar.
+        let ((w, h), _) = fitted_size((1280.0, 728.0), dashboard.0, dashboard.1);
+        assert_eq!((w, h), (1120.0, 640.0));
+        // A large screen keeps the wanted size.
+        assert_eq!(
+            fitted_size((2560.0, 1360.0), dashboard.0, dashboard.1).0,
+            (1120.0, 760.0)
+        );
+        // A tiny screen lowers the minimum instead of overflowing.
+        let ((w, h), min) = fitted_size((800.0, 500.0), dashboard.0, dashboard.1);
+        assert!(
+            w <= 800.0 && h <= 500.0 && min.1 <= 500.0,
+            "{w}x{h} {min:?}"
+        );
+    }
 
     #[test]
     #[cfg(target_os = "macos")]
