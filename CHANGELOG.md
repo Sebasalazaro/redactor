@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Desktop: windows open sized to the usable area of the screen the pointer
+  is on, taskbar left out, and centered in it. With display scaling the
+  dashboard used to open taller than that area, its bottom hidden behind the
+  taskbar.
+
 ## [0.6.2] - 2026-11-27
 
 ### Added
